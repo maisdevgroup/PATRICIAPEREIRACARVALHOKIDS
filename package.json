@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
+    "test": "node --import tsx --test \"tests/*.test.ts\"",
     "dev:full": "vite build && wrangler d1 migrations apply site-patricia-carvalho --local && wrangler dev",
     "db:migrate": "wrangler d1 migrations apply site-patricia-carvalho --remote",
     "deploy": "vite build && wrangler deploy"

@@ -5,7 +5,7 @@ import ApiSettings from './ApiSettings';
 import PatientAccess from './PatientAccess';
 import { Field, ErrorText, inputClass, primaryButton, secondaryButton } from './ui';
 
-type State = { status: 'loading' } | { status: 'offline'; message: string } | { status: 'setup' } | { status: 'login' } | { status: 'ready'; user: AdminUser };
+type State = { status: 'loading' } | { status: 'offline'; message: string } | { status: 'setup' } | { status: 'login' } | { status: 'invite'; token: string; name: string; kind: string } | { status: 'ready'; user: AdminUser };
 
 function Brand() {
   return (
@@ -120,10 +120,53 @@ function Panel({ user, onLogout }: { user: AdminUser; onLogout: () => void }) {
   );
 }
 
+// Aceite de convite de admin (link /admin?convite=<token> gerado pela admin-plane/consulmenos).
+function InviteForm({ token, name, kind, onDone }: { token: string; name: string; kind: string; onDone: (user: AdminUser) => void }) {
+  const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const reset = kind === 'reset';
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setBusy(true); setError('');
+    const values = Object.fromEntries(new FormData(event.currentTarget)) as Record<string, string>;
+    try {
+      if (values.password !== values.confirm) throw new Error('As senhas precisam ser iguais.');
+      const result = await api<{ user: AdminUser }>('auth/invite/accept', { token, password: values.password });
+      onDone(result.user);
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  }
+  return (
+    <div className="min-h-screen bg-seda bg-polka flex items-center justify-center px-4 py-10">
+      <div className="w-full max-w-md rounded-[28px] bg-white p-8 shadow-xl shadow-verde-agua/10 border border-gray-100">
+        <div className="mb-6 flex justify-center"><Brand /></div>
+        <div className="mb-2 flex items-center justify-center gap-2 text-xs font-semibold uppercase tracking-widest text-verde-agua"><Lock className="h-4 w-4" /> Área restrita</div>
+        <h1 className="text-center font-serif text-3xl text-[#5A5350]">{reset ? 'Redefinir senha' : 'Criar acesso'}</h1>
+        <p className="mt-3 text-center text-sm leading-relaxed text-gray-500">Olá{name ? ', ' + name.split(' ')[0] : ''}! Defina {reset ? 'uma nova senha' : 'a senha'} para entrar na área de administração.</p>
+        <form onSubmit={submit} className="mt-8 grid gap-5">
+          <Field label="Senha" hint="De 10 a 128 caracteres. Uma frase com várias palavras é uma boa escolha."><input name="password" type="password" required minLength={10} maxLength={128} autoComplete="new-password" className={inputClass} /></Field>
+          <Field label="Confirmar senha"><input name="confirm" type="password" required minLength={10} maxLength={128} autoComplete="new-password" className={inputClass} /></Field>
+          <ErrorText message={error} />
+          <button type="submit" disabled={busy} className={primaryButton}>{busy && <Loader2 className="h-4 w-4 animate-spin" />}{reset ? 'Redefinir e entrar' : 'Criar acesso e entrar'}</button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 export default function AdminApp() {
   const [state, setState] = useState<State>({ status: 'loading' });
   async function load() {
+    const token = new URLSearchParams(window.location.search).get('convite');
+    if (token) history.replaceState(null, '', '/admin'); // tira o token da URL/histórico
     try {
+      if (token) {
+        try {
+          const r = await api<{ name: string; kind: string }>('auth/invite?token=' + encodeURIComponent(token));
+          setState({ status: 'invite', token, name: r.name, kind: r.kind });
+          return;
+        } catch (e) {
+          if (!(e instanceof ApiError && (e.status === 404 || e.status === 400))) throw e;
+          // convite inválido/expirado → cai no fluxo normal (login/setup)
+        }
+      }
       const result = await api<{ setupRequired: boolean; user: AdminUser | null }>('auth/state');
       setState(result.user ? { status: 'ready', user: result.user } : result.setupRequired ? { status: 'setup' } : { status: 'login' });
     } catch (e) {
@@ -140,5 +183,6 @@ export default function AdminApp() {
     </div>
   );
   if (state.status === 'ready') return <Panel user={state.user} onLogout={() => setState({ status: 'login' })} />;
+  if (state.status === 'invite') return <InviteForm token={state.token} name={state.name} kind={state.kind} onDone={user => setState({ status: 'ready', user })} />;
   return <AccessForm setup={state.status === 'setup'} onDone={user => setState({ status: 'ready', user })} />;
 }
