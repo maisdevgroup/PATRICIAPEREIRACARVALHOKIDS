@@ -309,9 +309,12 @@ async function adminPlaneApi(request: Request, env: Env): Promise<Response> {
     if (!r.meta.changes) {
       const active = await env.DB.prepare('SELECT 1 FROM admin_users WHERE id=? AND disabled_at IS NULL').bind(disable[1]).first();
       if (active) fail(409, 'Não é possível desabilitar o último administrador ativo.');
-      fail(404, 'Administrador não encontrado ou já desabilitado.');
     }
+    // A limpeza roda também se a conta já estava desabilitada: repetir o comando conclui uma que falhou no meio
+    // e cancela um link de nova senha pendente gerado depois.
     await env.DB.prepare('DELETE FROM admin_sessions WHERE user_id=?').bind(disable[1]).run();
+    await env.DB.prepare('DELETE FROM admin_invites WHERE admin_id=?').bind(disable[1]).run();
+    if (!r.meta.changes) fail(404, 'Administrador não encontrado ou já desabilitado.');
     await logAccess(env, { actorType: 'system', actorId: disable[1], action: 'admin_plane.admin.disable', resourceId: disable[1], ip: clientIp(request), userAgent: userAgent(request) });
     return json({ ok: true });
   }
@@ -409,13 +412,17 @@ async function api(request: Request, env: Env): Promise<Response> {
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) fail(400, 'Convite inválido.');
     const hash = await hashPassword(newPassword(data.password)), t = now();
     // Consome o convite de forma atômica (DELETE ... RETURNING): dois aceites concorrentes não passam os dois.
-    const inv = await env.DB.prepare('DELETE FROM admin_invites WHERE token_hash=? AND expires_at>? RETURNING kind,email,name,admin_id').bind(await sha256(token), t).first<{ kind: string; email: string; name: string; admin_id: string | null }>();
+    const inv = await env.DB.prepare('DELETE FROM admin_invites WHERE token_hash=? AND expires_at>? RETURNING kind,email,name,admin_id,created_at').bind(await sha256(token), t).first<{ kind: string; email: string; name: string; admin_id: string | null; created_at: number }>();
     if (!inv) fail(404, 'Convite inválido ou expirado.');
     let adminId: string, view: { name: string; email: string };
     if (inv!.kind === 'reset') {
       const target = await env.DB.prepare('SELECT id,name,email FROM admin_users WHERE id=?').bind(inv!.admin_id).first<{ id: string; name: string; email: string }>();
       if (!target) fail(404, 'Conta não encontrada.');
-      await env.DB.prepare('UPDATE admin_users SET password_hash=?, password_changed_at=?, disabled_at=NULL WHERE id=?').bind(hash, t, target!.id).run();
+      // Só reativa quem já estava desabilitado quando o link foi gerado (ato do operador). Com um /disable ao mesmo
+      // tempo: gravado antes desta linha, o link é recusado; gravado depois, a senha já mudou, mas a conta fica
+      // desabilitada e a sessão não vale. A comparação é em segundos inteiros.
+      const r = await env.DB.prepare('UPDATE admin_users SET password_hash=?, password_changed_at=?, disabled_at=NULL WHERE id=? AND (disabled_at IS NULL OR disabled_at<=?)').bind(hash, t, target!.id, inv!.created_at).run();
+      if (!r.meta.changes) fail(404, 'Convite inválido ou expirado.');
       await env.DB.prepare('DELETE FROM admin_sessions WHERE user_id=?').bind(target!.id).run(); // derruba sessões antigas
       adminId = target!.id; view = { name: target!.name, email: target!.email };
     } else {

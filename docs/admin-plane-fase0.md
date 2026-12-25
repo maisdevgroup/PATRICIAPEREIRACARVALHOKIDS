@@ -5,7 +5,7 @@
 > chave por-site) e o par de rotas de **convite de admin** — resolvendo a dor real de *"admin com senha
 > perdida e sem recuperação"*. **Nada do console (consulmenos) entra aqui.**
 >
-> **Este documento é um plano — nenhum código foi escrito ainda.** Deriva de `consulmenos-design.md`
+> **Este documento é o plano que guiou a Fase 0; o código veio no mesmo PR.** Deriva de `consulmenos-design.md`
 > §4.4 e §8 (Fase 0), aterrado nas linhas reais do `worker/index.ts` e `worker/crypto.ts` atuais.
 >
 > **Não depende das decisões em aberto** (Cloudflare Access, MFA, nº de operadores, Ed25519): essas são
@@ -119,7 +119,7 @@ onde o `/api/conta*` já é — antes daquela linha e antes do `currentUser`. Os
 | `GET /admins` | lista: `id`, `name`, `email`, `created_at`, `last_login_at`, algo+iterações+idade do hash, `disabled_at`, nº de sessões ativas. **Sem `password_hash`.** |
 | `POST /admins` | cria **convite** `kind='create'` em `admin_invites` (token único, TTL curto); devolve `inviteUrl` **uma vez**. Grava `admin_plane.admin.invite` + notifica (§6). |
 | `POST /admins/:id/reset` | cria **convite** `kind='reset'` para o `admin_id` (caso "senha perdida"); devolve `inviteUrl` uma vez. Não toca na senha direto. Invalida convite anterior do mesmo admin. |
-| `POST /admins/:id/disable` | **soft-disable** (`disabled_at=now`) + apaga as `admin_sessions` do alvo. **Recusar desabilitar o último admin ativo** (defesa de disponibilidade). |
+| `POST /admins/:id/disable` | **soft-disable** (`disabled_at=now`) + apaga as `admin_sessions` e os links de nova senha pendentes do alvo. **Recusar desabilitar o último admin ativo** (defesa de disponibilidade; nesse caso o link dele continua valendo). Já desabilitado → `404`, mas a limpeza é refeita: conclui uma que falhou no meio e cancela um link pendente gerado depois. |
 | `POST /admins/:id/enable` | limpa `disabled_at`. |
 | `GET /sessions` | sessões admin vivas: `user_id`, `created_at`, `last_seen`, `ip`, `user_agent` (colunas novas da `0004`). |
 | `GET /audit?since=<cursor>&limit=N` | projeção **redigida** do `access_log` (sync incremental; cursor por `created_at`,`id`; máx. 500). Ver redação abaixo. |
@@ -149,6 +149,10 @@ site, com o `sameOrigin` valendo no POST, como no paciente):
     distintos.)*
   - `kind='reset'` → **UPDATE** `admin_users` do `admin_id`: `password_hash`, `password_changed_at=now`,
     **`disabled_at=NULL`** (reativa), e **apaga as `admin_sessions`** dele (derruba sessões antigas).
+    Só reativa se o link foi gerado **depois** da desativação (ato deliberado do operador): desabilitar
+    vale mais que qualquer link anterior. Se os dois acontecem juntos: desativação gravada antes da troca
+    da senha → `404`, nada muda; gravada depois → a senha já mudou, mas a conta fica desabilitada e a sessão
+    não vale enquanto ela estiver assim. A comparação é em segundos inteiros.
   - Em ambos: consumir o convite (`DELETE`/marca usado) e **iniciar sessão** (`startSession`, cookie
     `__Host-admin_session` existente). Um convite novo para o mesmo admin **invalida** o anterior.
 
@@ -157,7 +161,9 @@ site, com o `sameOrigin` valendo no POST, como no paciente):
 admin. O convite é a rota de recuperação que faltava.
 
 **Aceite:** convite `create` → novo admin loga; convite `reset` → senha nova vale, sessões antigas caem,
-conta reativada; token é **uso único** e expira; `setup` segue intacto.
+conta reativada; link gerado antes de desabilitar não vale mais; token é **uso único** e expira; `setup`
+segue intacto. O `npm test` (`tests/admin-plane.test.ts`) cobre link × desabilitar, reativação, uso único e
+última conta ativa; expiração, `setup` e queda das sessões antigas ainda não têm teste automático.
 
 ---
 
